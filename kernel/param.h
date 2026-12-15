@@ -12,3 +12,9 @@
 #define FSSIZE      2000              // size of file system in blocks
 #define MAXPATH     128               // maximum file path name
 #define USERSTACK   1                 // user stack pages
+
+
+/* modified */
+#define MIN_TICKETS     1              // Tickets bounds 
+#define DEFAULT_TICKETS 10
+#define MAX_TICKETS     10000

@@ -43,3 +43,7 @@ entry("sbrk");
 entry("pause");
 entry("uptime");
 entry("sync");
+
+# modified 
+entry("settickets");
+entry("getpinfo");

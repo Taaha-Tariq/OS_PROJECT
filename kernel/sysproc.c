@@ -7,6 +7,29 @@
 #include "proc.h"
 #include "vm.h"
 
+/* modified */
+uint64
+sys_settickets(void)
+{
+  int n;
+  argint(0, &n);
+  if (n < MIN_TICKETS || n > MAX_TICKETS)
+    return -1;
+  struct proc *p = myproc();
+  acquire(&p->lock);
+  p->tickets = n;
+  release(&p->lock);
+  return 0;
+}
+
+uint64
+sys_getpinfo(void)
+{
+  uint64 addr;
+  argaddr(0, &addr);
+  return getpinfo(addr);
+}
+
 uint64
 sys_exit(void)
 {

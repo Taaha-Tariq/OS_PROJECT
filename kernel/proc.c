@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "pstat.h"
 
 struct cpu cpus[NCPU];
 
@@ -25,6 +26,20 @@ extern char trampoline[]; // trampoline.S
 // memory model when using p->parent.
 // must be acquired before any p->lock.
 struct spinlock wait_lock;
+
+/* modified */
+static uint64 rand_state = 88172645463325252ULL;
+
+static uint32
+rand32(void)
+{
+  uint64 x = rand_state;
+  x ^= x << 13;
+  x ^= x >> 7;
+  x ^= x << 17;
+  rand_state = x;
+  return (uint32)(x >> 32);
+}
 
 // Allocate a page for each process's kernel stack.
 // Map it high in memory, followed by an invalid
@@ -124,6 +139,9 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  /* modified */
+  p->tickets = DEFAULT_TICKETS;
+  p->ticks = 0;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -266,6 +284,9 @@ kfork(void)
   if ((np = allocproc()) == 0) {
     return -1;
   }
+
+  /* modified */
+  np->tickets = p->tickets;
 
   // Copy user memory from parent to child.
   if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
@@ -418,55 +439,73 @@ kwait(uint64 addr)
   }
 }
 
-// Per-CPU process scheduler.
-// Each CPU calls scheduler() after setting itself up.
-// Scheduler never returns.  It loops, doing:
-//  - choose a process to run.
-//  - swtch to start running that process.
-//  - eventually that process transfers control
-//    via swtch back to the scheduler.
+/* modified */
 void
 scheduler(void)
 {
   struct proc *p;
   struct cpu *c = mycpu();
-
   c->proc = 0;
-  for (;;) {
-    // The most recent process to run may have had interrupts
-    // turned off; enable them to avoid a deadlock if all
-    // processes are waiting. Then turn them back off
-    // to avoid a possible race between an interrupt
-    // and wfi.
-    intr_on();
-    intr_off();
 
-    int found = 0;
-    for (p = proc; p < &proc[NPROC]; p++) {
+  for(;;){
+    // Allowing interrupts so devices/timer can wake things
+    intr_on();                       
+
+    // Counting tickets of all runnable processes
+    int total = 0;
+    for(p = proc; p < &proc[NPROC]; p++){
       acquire(&p->lock);
-      if (p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
-        p->state = RUNNING;
-        c->proc = p;
-        swtch(&c->context, &p->context);
+      if(p->state == RUNNABLE)
+        total += p->tickets;
+      release(&p->lock);
+    }
 
-        // Don't re-enable interrupts on release.
-        mycpu()->intena = 0;
+    if(total == 0){                  // Nothing to run: idle until an interrupt
+      asm volatile("wfi");
+      continue;
+    }
 
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
-        c->proc = 0;
-        found = 1;
+    // Drawing the winning ticket
+    int winner = rand32() % total;
+
+    // Finding who holds it
+    int counter = 0;
+    for(p = proc; p < &proc[NPROC]; p++){
+      acquire(&p->lock);
+      if(p->state == RUNNABLE){
+        counter += p->tickets;
+        if(counter > winner){
+          p->state = RUNNING;
+          c->proc = p;
+          swtch(&c->context, &p->context);   // Running it until it yields/sleeps/exits
+          c->proc = 0;
+          release(&p->lock);                 // Lock was handed back 
+          break;
+        }
       }
       release(&p->lock);
     }
-    if (found == 0) {
-      // nothing to run; stop running on this core until an interrupt.
-      asm volatile("wfi");
-    }
   }
+}
+
+/* modified */
+int getpinfo(uint64 uaddr) 
+{
+  struct pstat st; // about 1 KB
+  struct proc *p;
+  struct proc *me = myproc();
+  int i = 0;
+  for (p = proc; p < &proc[NPROC]; p++, i++) {
+    acquire(&p->lock);
+    st.inuse[i] = (p->state != UNUSED);
+    st.pid[i] = p->pid;
+    st.tickets[i] = p->tickets;
+    st.ticks[i] = p->ticks;
+    release(&p->lock);
+  }
+  if (copyout(me->pagetable, me->sz, uaddr, (char*)&st, sizeof(st)) < 0) 
+    return -1;
+  return 0;
 }
 
 // Switch to scheduler.  Must hold only p->lock
